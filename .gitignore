@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE
+.idea/
+.vscode/
+
+# Local corpus, parsed documents and evaluation runs
+/data/raw/
+/data/parsed/
+/data/evaluation/
+
+# Logs, backups and OS files
+logs/
+*.log
+*.zip
+*.bak
+.DS_Store
+Thumbs.db
