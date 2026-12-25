@@ -7,7 +7,12 @@ from pydantic import Field
 from mcp.server.fastmcp import FastMCP
 from app.rag.hybrid import retrieve
 
-mcp = FastMCP("fitness-rag", host="127.0.0.1", port=int(os.getenv("MCP_PORT", "8002")))
+mcp = FastMCP(
+    "fitness-rag",
+    host=os.getenv("MCP_HOST", "127.0.0.1"),
+    port=int(os.getenv("MCP_PORT", "8002")),
+    stateless_http=True,
+)
 
 @mcp.tool()
 async def search_knowledge(

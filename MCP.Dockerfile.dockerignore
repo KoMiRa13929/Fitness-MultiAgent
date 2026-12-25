@@ -1,0 +1,5 @@
+*
+!uv.lock
+!app/
+!app/**/*.py
+!app/*.py
