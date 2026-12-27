@@ -123,7 +123,7 @@ def run(out, count):
 
 async def run_executor(out, count):
     """Give the actual graph executor one retrieval task per question, bypassing only planning."""
-    from app.agents.plan_execute import init_plan_execute
+    from app.agents.orchestrator import init_plan_execute
     from langchain_core.messages import HumanMessage
     graph = await init_plan_execute(None)
     executor = graph.get_graph().nodes["execute"].data

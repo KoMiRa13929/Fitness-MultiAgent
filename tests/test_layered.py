@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, patch
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.agents import chitchat, intent_router, knowledge, orchestrator, plan_execute
+from app.agents import conversation, orchestrator
+from app.agents.nodes import knowledge, route
+from app.agents.training_nodes import execute, plan
 from app.core.config import settings
 
 
@@ -33,11 +35,11 @@ class LayeredTests(unittest.IsolatedAsyncioTestCase):
         self.execute = AsyncMock(return_value=tool_output)
         with (
             patch.object(settings.app, "agent_mode", "layered"),
-            patch.object(intent_router, "init_chat_model", return_value=self.router),
+            patch.object(route, "init_chat_model", return_value=self.router),
             patch.object(knowledge, "init_chat_model", return_value=self.writer),
-            patch.object(chitchat, "init_chat_model", return_value=self.chat),
-            patch.object(plan_execute, "init_executor", AsyncMock(return_value=self.execute)),
-            patch.object(plan_execute, "init_chat_model", side_effect=[self.planner, self.adjuster]),
+            patch.object(conversation, "init_chat_model", return_value=self.chat),
+            patch.object(execute, "init_executor", AsyncMock(return_value=self.execute)),
+            patch.object(plan, "init_chat_model", side_effect=[self.planner, self.adjuster]),
         ):
             self.graph = await orchestrator.init_fitness_agent(MemorySaver())
 
@@ -45,6 +47,30 @@ class LayeredTests(unittest.IsolatedAsyncioTestCase):
         return await self.graph.ainvoke(
             {"messages": [HumanMessage(question)]}, {"configurable": {"thread_id": thread}}
         )
+
+    async def test_branch_topology_and_fallback_stream(self):
+        await self.make_graph(["fallback"])
+        graph = self.graph.get_graph()
+        branches = {"knowledge", "workout_plan", "adjustment", "chitchat", "memory",
+                    "safety", "human_handoff", "fallback"}
+        self.assertEqual({e.target for e in graph.edges if e.source == "route"}, branches)
+        self.assertEqual({e.source for e in graph.edges if e.target == "finish"}, branches)
+        updates = [update async for update in self.graph.astream(
+            {"messages": [HumanMessage("帮我订机票")]},
+            {"configurable": {"thread_id": "fallback-test"}}, stream_mode="updates",
+        )]
+        self.assertEqual([list(update) for update in updates], [["route"], ["fallback"], ["finish"]])
+        self.assertEqual(len(updates[-1]["finish"]["messages"]), 1)
+        self.execute.assert_not_awaited()
+
+    async def test_memory_and_chitchat_use_distinct_prompts(self):
+        await self.make_graph(["chitchat", "memory"], chat=[AIMessage("我是训练搭子"), AIMessage("蓝鲸")])
+        await self.turn("我叫蓝鲸，你是谁？")
+        await self.turn("我叫什么？")
+        first, second = self.chat.ainvoke.await_args_list
+        self.assertIn("普通聊天", first.args[0][0].content)
+        self.assertIn("回忆问题", second.args[0][0].content)
+        self.assertIn("蓝鲸", second.args[0][1].content)
 
     async def test_citations_and_memory_reset(self):
         await self.make_graph(["knowledge", "memory"], [

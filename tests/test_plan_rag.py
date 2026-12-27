@@ -1,9 +1,17 @@
+import os
 import unittest
 from unittest.mock import patch
+
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
-from app.agents import plan_execute as p
+
+from app.agents.orchestrator import init_plan_execute
+from app.agents.schemas import Decision, ToolRequest
+from app.agents.training_nodes import execute, plan
 from app.rag.chunking import child_chunks
+
+
 class StubModel:
     def __init__(self, responses):
         self.responses = iter(responses)
@@ -34,17 +42,18 @@ class StubClient:
 class GraphTests(unittest.IsolatedAsyncioTestCase):
     async def run_turn(self, planner, executor, tool):
         with (
-            patch.dict(p.os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}),
-            patch.object(p, "MultiServerMCPClient", return_value=StubClient(tool)),
-            patch.object(p, "init_chat_model", side_effect=[planner, executor]),
+            patch.dict(os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}),
+            patch.object(execute, "MultiServerMCPClient", return_value=StubClient(tool)),
+            patch.object(plan, "init_chat_model", return_value=planner),
+            patch.object(execute, "init_chat_model", return_value=executor),
         ):
-            graph = await p.init_plan_execute(MemorySaver())
+            graph = await init_plan_execute(MemorySaver())
             return await graph.ainvoke({"messages": [HumanMessage(content="跑步")]},
                                        {"configurable": {"thread_id": "retry-test"}})
 
     async def test_planner_repairs_invalid_output(self):
-        planner = StubModel([p.OutputParserException("malformed"), {"action": "answer", "text": " "},
-                             p.Decision(action="answer", text="ok")])
+        planner = StubModel([OutputParserException("malformed"), {"action": "answer", "text": " "},
+                             Decision(action="answer", text="ok")])
         state = await self.run_turn(planner, StubModel([]), StubTool())
         self.assertEqual(state["messages"][-1].text, "ok")
         self.assertEqual(len(state["messages"]), 2)
@@ -52,11 +61,11 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("text (string_too_short)", planner.inputs[2][0].content)
 
     async def test_executor_corrects_before_invoking_once(self):
-        planner = StubModel([p.Decision(action="tool", text="search"),
-                             p.Decision(action="answer", text="ok")])
-        executor = StubModel([p.ToolRequest(name="unknown", arguments={}),
-                              p.ToolRequest(name="search_knowledge", arguments={"query": "q"}),
-                              p.ToolRequest(name="search_knowledge", arguments={"query": "q", "hypothetical": "h"})])
+        planner = StubModel([Decision(action="tool", text="search"),
+                             Decision(action="answer", text="ok")])
+        executor = StubModel([ToolRequest(name="unknown", arguments={}),
+                              ToolRequest(name="search_knowledge", arguments={"query": "q"}),
+                              ToolRequest(name="search_knowledge", arguments={"query": "q", "hypothetical": "h"})])
         tool = StubTool()
         state = await self.run_turn(planner, executor, tool)
         self.assertIn("工具名", executor.inputs[1][0].content)
@@ -64,9 +73,9 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((state["steps"], tool.calls), (1, 1))
 
     async def test_invalid_tool_request_exhausts_budget(self):
-        planner = StubModel([p.Decision(action="tool", text="search"),
-                             p.Decision(action="answer", text="无法获取证据")])
-        executor = StubModel([p.ToolRequest(name="search_knowledge", arguments={"query": 1, "hypothetical": "h"})] * 4)
+        planner = StubModel([Decision(action="tool", text="search"),
+                             Decision(action="answer", text="无法获取证据")])
+        executor = StubModel([ToolRequest(name="search_knowledge", arguments={"query": 1, "hypothetical": "h"})] * 4)
         tool = StubTool()
         state = await self.run_turn(planner, executor, tool)
         self.assertEqual(len(executor.inputs), 3)
@@ -74,22 +83,38 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state["tools_blocked"])
 
     async def test_planner_stops_after_three_attempts(self):
-        planner = StubModel([p.OutputParserException("malformed")] * 4)
+        planner = StubModel([OutputParserException("malformed")] * 4)
         state = await self.run_turn(planner, StubModel([]), StubTool())
         self.assertEqual(len(planner.inputs), 3)
         self.assertIn("暂时无法完成规划", state["messages"][-1].text)
 
+    async def test_planner_cannot_call_a_fourth_tool(self):
+        planner = StubModel([Decision(action="tool", text="search")] * 4 + [
+            Decision(action="answer", text="done")
+        ])
+        executor = StubModel([ToolRequest(
+            name="search_knowledge", arguments={"query": "q", "hypothetical": "h"}
+        )] * 4)
+        tool = StubTool()
+        state = await self.run_turn(planner, executor, tool)
+        self.assertEqual((state["steps"], tool.calls), (3, 3))
+        self.assertIn("本轮不能再使用工具", planner.inputs[-1][0].content)
+        self.assertEqual(state["messages"][-1].text, "done")
+
     async def test_two_turns(self):
         tool = StubTool()
-        planner = StubModel([p.Decision(action="tool", text="search"),
-                             p.Decision(action="answer", text="first answer"),
-                             p.Decision(action="answer", text="second answer")])
-        executor = StubModel([p.ToolRequest(name="search_knowledge",
+        planner = StubModel([Decision(action="tool", text="search"),
+                             Decision(action="answer", text="first answer"),
+                             Decision(action="answer", text="second answer")])
+        executor = StubModel([ToolRequest(name="search_knowledge",
                              arguments={"query": "q", "hypothetical": "h"})])
-        with patch.dict(p.os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}):
-            with patch.object(p, "MultiServerMCPClient", return_value=StubClient(tool)):
-                with patch.object(p, "init_chat_model", side_effect=[planner, executor]):
-                    graph = await p.init_plan_execute(MemorySaver())
+        with patch.dict(os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}):
+            with patch.object(execute, "MultiServerMCPClient", return_value=StubClient(tool)):
+                with (
+                    patch.object(plan, "init_chat_model", return_value=planner),
+                    patch.object(execute, "init_chat_model", return_value=executor),
+                ):
+                    graph = await init_plan_execute(MemorySaver())
                     config = {"configurable": {"thread_id": "test"}}
                     first = await graph.ainvoke({"messages": [HumanMessage(content="q")]}, config)
                     second = await graph.ainvoke({"messages": [HumanMessage(content="q2")]}, config)

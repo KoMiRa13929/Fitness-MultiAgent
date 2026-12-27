@@ -1,148 +1,116 @@
-from langchain_core.messages import AIMessage, BaseMessage
-from langgraph.constants import END, START
-from langgraph.graph import StateGraph
-from langgraph.types import Command
+"""统一编排 LangGraph 主图、训练子图和兼容模式。节点实现位于 nodes 和 training_nodes。"""
+from langgraph.graph import END, START, StateGraph
 
-from .chitchat import init_chitchat_agent
-from .fitness_coach import init_fitness_coach
-from .intent_router import router
-from .schemas import FitnessAgentState, Intent
-
-
-def route_node(state: FitnessAgentState) -> Command[Intent]:
-    previous_workflow = state.get("active_workflow", "")
-    messages = state["messages"]
-    previous_ai_message = find_previous_ai_message(messages)
-    context = f"上一轮工作流：{previous_workflow}\n上一轮回复：{previous_ai_message}"
-    result = router.route(messages[-1].text, context)
-
-    if isinstance(result, str):
-        return Command(
-            update={
-                "active_workflow": "chitchat",
-                "previous_workflow": previous_workflow,
-                "messages": [AIMessage(content=result)],
-            },
-            goto=END,
-        )
-
-    return Command(
-        update={
-            "active_workflow": result.intent,
-            "previous_workflow": previous_workflow,
-        },
-        goto=result.intent,
-    )
-
-
-def find_previous_ai_message(messages: list[BaseMessage]) -> str:
-    for message in reversed(messages[:-1]):
-        if isinstance(message, AIMessage) and not message.tool_calls and message.text:
-            return message.text
-    return ""
-
-
-def safety_node(state: FitnessAgentState):
-    return {
-        "messages": [
-            AIMessage(
-                "我不能诊断或治疗伤病。如果训练时出现胸痛、眩晕、呼吸困难或明显疼痛，请立即停止运动并寻求医疗帮助。"
-                "有慢性病、孕期、术后或既往伤病时，开始训练前请咨询医生或合格专业人士。"
-            )
-        ]
-    }
-
-
-def human_handoff_node(state: FitnessAgentState):
-    return {
-        "messages": [
-            AIMessage("目前没有人工教练在线接入。你可以告诉我训练目标、器材和可用时间，我会先提供一般训练建议。")
-        ]
-    }
-
-
-def fallback_node(state: FitnessAgentState):
-    return {
-        "messages": [
-            AIMessage("我可以帮你安排训练计划、选择适合现有器材的动作，或调整训练频率。你现在最想解决什么？")
-        ]
-    }
+from app.core.config import settings
+from .conversation import build_conversation_model
+from .nodes import adjustment, workout_plan
+from .nodes.chitchat import build_chitchat
+from .nodes.fallback import fallback
+from .nodes.finish import finish
+from .nodes.human_handoff import human_handoff
+from .nodes.knowledge import build_knowledge_agent
+from .nodes.memory import build_memory
+from .nodes.route import build_route
+from .nodes.safety import safety
+from .schemas import AgentState, FitnessAgentState, LayeredState
+from .training_nodes import execute as execution
+from .training_nodes.finish import finish as training_finish
+from .training_nodes.plan import MAX_TOOLS, build_plan
+from .training_nodes.start_turn import start_turn
 
 
 async def init_fitness_agent(checkpointer):
-    from app.core.config import settings
     if settings.app.agent_mode == "layered":
         return await build_layered_graph(checkpointer)
     if settings.app.agent_mode == "plan_execute":
-        from app.agents.plan_execute import init_plan_execute
         return await init_plan_execute(checkpointer)
-    builder = StateGraph(FitnessAgentState)
-    builder.add_node("route", route_node)
-    builder.add_node("workout_plan", await init_fitness_coach())
-    builder.add_node("chitchat", init_chitchat_agent())
-    builder.add_node("safety", safety_node)
-    builder.add_node("human_handoff", human_handoff_node)
-    builder.add_node("fallback", fallback_node)
-
-    builder.add_edge(START, "route")
-    for node in ("workout_plan", "chitchat", "safety", "human_handoff", "fallback"):
-        builder.add_edge(node, END)
-
-    return builder.compile(checkpointer=checkpointer)
+    return await build_legacy_graph(checkpointer)
 
 
 async def build_layered_graph(checkpointer):
-    """The parent graph owns memory and publishes one final reply for every route."""
-    from .chitchat import build_conversation_agent
-    from .intent_router import LayeredRouter
-    from .knowledge import build_knowledge_agent
-    from .plan_execute import init_executor, init_plan_execute
-    from .schemas import LayeredState
+    """每轮选择一个分支，只有主图保存会话记忆。"""
+    classify = build_route()
+    execute = await execution.init_executor()
+    model = build_conversation_model()
+    # 两个训练子图共享执行器，但各有独立的规划提示词和首步策略。
+    workout = await init_plan_execute(False, execute=execute, workflow="workout_plan")
+    adjust = await init_plan_execute(False, execute=execute, workflow="adjustment")
 
-    classifier = LayeredRouter()
-    execute = await init_executor()
-
-    async def classify(state):
-        intent = await classifier.classify(state)
-        return {"previous_workflow": state.get("active_workflow"), "active_workflow": intent,
-                "steps": 0, "observations": [], "tools_blocked": False, "answer": ""}
-
-    async def training_agent(workflow):
-        child = await init_plan_execute(False, execute=execute, workflow=workflow)
-
-        async def run(state):
-            result = await child.ainvoke({"messages": state["messages"]})
-            return {"answer": result["messages"][-1].text, "steps": result["steps"],
-                    "observations": result["observations"], "tools_blocked": result["tools_blocked"]}
-
-        return run
-
-    def fixed(handler):
-        def respond(state):
-            return {"answer": handler(state)["messages"][0].text}
-        return respond
-
-    def finish(state):
-        return {"messages": [AIMessage(content=state["answer"] or "暂时无法回应，请稍后重试。")]}
-
-    conversation = build_conversation_agent()
-    agents = {
+    branches = {
         "knowledge": build_knowledge_agent(execute),
-        "workout_plan": await training_agent("workout_plan"),
-        "adjustment": await training_agent("adjustment"),
-        "chitchat": conversation,
-        "memory": conversation,
-        "safety": fixed(safety_node),
-        "human_handoff": fixed(human_handoff_node),
-        "fallback": fixed(fallback_node),
+        "workout_plan": workout_plan.build_workout_plan(workout),
+        "adjustment": adjustment.build_adjustment(adjust),
+        "chitchat": build_chitchat(model),
+        "memory": build_memory(model),
+        "safety": safety,
+        "human_handoff": human_handoff,
+        "fallback": fallback,
     }
     graph = StateGraph(LayeredState)
     graph.add_node("route", classify)
     graph.add_node("finish", finish)
     graph.add_edge(START, "route")
-    graph.add_conditional_edges("route", lambda state: state["active_workflow"], list(agents))
-    for name, agent in agents.items():
-        graph.add_node(name, agent)
+    graph.add_conditional_edges("route", lambda state: state["active_workflow"], list(branches))
+    for name, node in branches.items():
+        graph.add_node(name, node)
         graph.add_edge(name, "finish")
     graph.add_edge("finish", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+def after_plan(state: AgentState):
+    if state["decision"]["action"] == "tool" and state["steps"] < MAX_TOOLS:
+        return "execute"
+    return "finish"
+
+
+async def init_plan_execute(checkpointer, *, execute=None, workflow=None):
+    """训练子图也可在 plan_execute 模式下独立运行。"""
+    instructions = {
+        "workout_plan": workout_plan.INSTRUCTIONS,
+        "adjustment": adjustment.INSTRUCTIONS,
+    }.get(workflow, "")
+    planner = build_plan(instructions=instructions, require_first_tool=workflow == "workout_plan")
+    if execute is None:
+        execute = await execution.init_executor()
+
+    graph = StateGraph(AgentState)
+    graph.add_node("start_turn", start_turn)
+    graph.add_node("plan", planner)
+    graph.add_node("execute", execute)
+    graph.add_node("finish", training_finish)
+    graph.add_edge(START, "start_turn")
+    graph.add_edge("start_turn", "plan")
+    graph.add_conditional_edges("plan", after_plan, ["execute", "finish"])
+    graph.add_edge("execute", "plan")
+    graph.add_edge("finish", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+async def build_legacy_graph(checkpointer):
+    from langgraph.types import Command
+    from .schemas import Intent
+    from . import legacy
+    from .fitness_coach import init_fitness_coach
+
+    router = legacy.IntentRouter()
+
+    def classify(state: FitnessAgentState) -> Command[Intent]:
+        return legacy.route_node(state, router)
+
+    chat = StateGraph(legacy.ChitchatState)
+    chat.add_node("chitchat", legacy.ChitChatWorkflow().chitchat)
+    chat.add_edge(START, "chitchat")
+    chat.add_edge("chitchat", END)
+
+    graph = StateGraph(FitnessAgentState)
+    graph.add_node("route", classify)
+    graph.add_node("workout_plan", await init_fitness_coach())
+    graph.add_node("chitchat", chat.compile(checkpointer=True))
+    graph.add_node("safety", legacy.message_node(safety))
+    graph.add_node("human_handoff", legacy.message_node(human_handoff))
+    graph.add_node("fallback", legacy.message_node(fallback))
+    graph.add_edge(START, "route")
+    for name in ("workout_plan", "chitchat", "safety", "human_handoff", "fallback"):
+        graph.add_edge(name, END)
     return graph.compile(checkpointer=checkpointer)

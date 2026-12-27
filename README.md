@@ -30,6 +30,10 @@ MCP_SERVERS_JSON='{"rag":{"url":"http://127.0.0.1:8002/mcp","transport":"streama
 
 ## 分层 Agent
 
+所有节点的注册、条件分支和循环都在 [orchestrator.py](app/agents/orchestrator.py) 中编排。
+[主图节点](app/agents/nodes/) 和 [训练子图节点](app/agents/training_nodes/) 按节点名各自存放在同名 Python 文件中。
+主图的 `finish` 将回复写入会话，子图的 `finish` 只向调用方返回结果。
+
 默认模式为 `AGENT_MODE=layered`。主图根据本轮问题、历史消息与上轮分支选择一个处理节点。每轮重置检索次数和检索结果，只有主图把历史消息和最终回复写入 PostgreSQL 检查点。切换模式后请重启主服务，`plan_execute` 可运行原来的独立规划图，`legacy` 保留早期路由。
 
 | 节点 | 处理方式 |
