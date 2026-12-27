@@ -11,7 +11,9 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 EMBED_MODEL = os.getenv("RAG_EMBEDDING_MODEL", "text-embedding-v4")
 RERANK_MODEL = os.getenv("RAG_RERANK_MODEL", "qwen3-rerank")
 
-
+"""
+    对异步HTTP(POST)请求的统一封装，供 Embedding 和 Reranker 模型调用。
+"""
 async def post(url: str, key: str, body: dict) -> dict:
     if not key:
         raise RuntimeError("Missing DashScope API key")
@@ -27,7 +29,9 @@ async def post(url: str, key: str, body: dict) -> dict:
                     raise
             await asyncio.sleep(2 ** attempt)
 
-
+"""
+    调用 Embedding 模型，将一批文本转换成对应的向量列表。
+"""
 async def embed(texts: list[str]) -> list[list[float]]:
     url = os.environ["RAG_EMBEDDING_URL"]
     key = os.getenv("RAG_EMBEDDING_KEY") or os.getenv("DASHSCOPE_API_KEY")
@@ -37,7 +41,9 @@ async def embed(texts: list[str]) -> list[list[float]]:
         raise ValueError("Invalid embedding response")
     return [row["embedding"] for row in rows]
 
-
+"""
+    调用重排序模型，对召回的候选父块进行相关性打分，返回最相关的前 K 个父块。
+"""
 async def rerank(query: str, candidates: list[dict], limit: int) -> list[dict]:
     if not candidates:
         return []
