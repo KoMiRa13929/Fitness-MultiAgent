@@ -10,7 +10,9 @@ from app.infra.database import AsyncSessionFactory
 from app.modules.knowledge.models import FitnessDocument, FitnessDocumentChunk
 from app.rag.inference import EMBED_MODEL, embed, rerank
 
-
+"""
+    提取用户问题中的关键词，用于 PostgreSQL 关键词检索
+"""
 def terms(query: str) -> list[str]:
     words = re.findall(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]+", query.lower())
     tokens = []

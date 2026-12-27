@@ -17,7 +17,7 @@ RERANK_MODEL = os.getenv("RAG_RERANK_MODEL", "qwen3-rerank")
 async def post(url: str, key: str, body: dict) -> dict:
     if not key:
         raise RuntimeError("Missing DashScope API key")
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=60) as client: #创建了一个异步http客户端对象client
         for attempt in range(4):
             try:
                 r = await client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
@@ -35,10 +35,14 @@ async def post(url: str, key: str, body: dict) -> dict:
 async def embed(texts: list[str]) -> list[list[float]]:
     url = os.environ["RAG_EMBEDDING_URL"]
     key = os.getenv("RAG_EMBEDDING_KEY") or os.getenv("DASHSCOPE_API_KEY")
+
     data = await post(url, key, {"model": EMBED_MODEL, "input": texts})
+
     rows = sorted(data["data"], key=lambda row: row["index"])
+
     if [row["index"] for row in rows] != list(range(len(texts))):
         raise ValueError("Invalid embedding response")
+
     return [row["embedding"] for row in rows]
 
 """
