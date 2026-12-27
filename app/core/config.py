@@ -19,7 +19,6 @@ class EnvSettings(BaseSettings):
 class AppSettings(EnvSettings):
     """应用相关设置"""
     name: str = Field(alias="APP_NAME")
-    agent_mode: str = Field(alias="AGENT_MODE", default="layered")
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8001)
     debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启FastAPI的DEBUG模式")
@@ -63,7 +62,6 @@ class DatabaseSettings(EnvSettings):
 class LLMSettings(EnvSettings):
     """模型相关配置"""
     api_key: str = Field(alias="DEEPSEEK_API_KEY")
-    chat_model: str = Field(alias="CHAT_MODEL", default="deepseek-v4-flash")
     planner_model: str = Field(alias="PLANNER_MODEL", default="deepseek-v4-pro")
     executor_model: str = Field(alias="EXECUTOR_MODEL", default="deepseek-flash")
 

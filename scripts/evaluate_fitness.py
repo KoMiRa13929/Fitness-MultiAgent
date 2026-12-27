@@ -98,7 +98,7 @@ def run(out, count):
         resolve_gold(db, cases)
         active = "SELECT collection_name,embedding_model FROM fitness_active_index WHERE id=1"
         index, embedding = db.execute(active).fetchone()
-        meta = dict(started=datetime.now().astimezone().isoformat(), collection=index, agent_mode=settings.app.agent_mode,
+        meta = dict(started=datetime.now().astimezone().isoformat(), collection=index, agent_mode="layered",
                     planner=settings.llm.planner_model, executor=settings.llm.executor_model,
                     embedding=embedding, reranker=RERANK_MODEL, base=BASE)
         username = "eval_" + secrets.token_hex(12)
@@ -123,16 +123,16 @@ def run(out, count):
 
 async def run_executor(out, count):
     """Give the actual graph executor one retrieval task per question, bypassing only planning."""
-    from app.agents.orchestrator import init_plan_execute
+    from app.agents.training_nodes.execute import init_executor
     from langchain_core.messages import HumanMessage
-    graph = await init_plan_execute(None)
-    executor = graph.get_graph().nodes["execute"].data
+
+    execute = await init_executor()
     cases = json.loads(CASES.read_text(encoding="utf-8"))[:count]
     with psycopg.connect(settings.db.checkpoint_url, autocommit=True) as db, out.open("x", encoding="utf-8") as stream:
         resolve_gold(db, cases)
         active = "SELECT collection_name,embedding_model FROM fitness_active_index WHERE id=1"
         index, embedding = db.execute(active).fetchone()
-        meta = dict(started=datetime.now().astimezone().isoformat(), collection=index, agent_mode=settings.app.agent_mode, mode="executor",
+        meta = dict(started=datetime.now().astimezone().isoformat(), collection=index, agent_mode="layered", mode="executor",
                     executor=settings.llm.executor_model, embedding=embedding, reranker=RERANK_MODEL)
         for case in cases:
             if db.execute(active).fetchone() != (index, embedding):
@@ -141,7 +141,7 @@ async def run_executor(out, count):
             state = {"messages": [HumanMessage(content=query)], "steps": 0, "observations": [],
                      "tools_blocked": False, "decision": {"action": "tool", "text": query}}
             started = time.perf_counter()
-            update = await executor.ainvoke(state)
+            update = await execute(state)
             elapsed = time.perf_counter() - started
             steps = update.get("steps", 0)
             calls = parse_calls(update, steps)

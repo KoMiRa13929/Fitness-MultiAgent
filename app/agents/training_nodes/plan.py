@@ -11,7 +11,7 @@ logger = get_logger(__name__)
 MAX_TOOLS = 3
 
 
-def build_plan(*, instructions: str = "", require_first_tool: bool = False):
+def build_plan(*, instructions: str, require_first_tool: bool):
     planner = init_chat_model(model=settings.llm.planner_model, api_key=settings.llm.api_key,
                               extra_body={"thinking": {"type": "disabled"}})
     planner = planner.with_structured_output(Decision, method="json_mode")

@@ -4,9 +4,9 @@ from unittest.mock import patch
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
-from langgraph.checkpoint.memory import MemorySaver
 
-from app.agents.orchestrator import init_plan_execute
+from app.agents.nodes import adjustment
+from app.agents.orchestrator import build_training_subgraph
 from app.agents.schemas import Decision, ToolRequest
 from app.agents.training_nodes import execute, plan
 from app.rag.chunking import child_chunks
@@ -40,16 +40,20 @@ class StubClient:
     async def get_tools(self):
         return [self.tool]
 class GraphTests(unittest.IsolatedAsyncioTestCase):
-    async def run_turn(self, planner, executor, tool):
+    async def make_subgraph(self, planner, executor, tool):
         with (
             patch.dict(os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}),
             patch.object(execute, "MultiServerMCPClient", return_value=StubClient(tool)),
             patch.object(plan, "init_chat_model", return_value=planner),
             patch.object(execute, "init_chat_model", return_value=executor),
         ):
-            graph = await init_plan_execute(MemorySaver())
-            return await graph.ainvoke({"messages": [HumanMessage(content="跑步")]},
-                                       {"configurable": {"thread_id": "retry-test"}})
+            return build_training_subgraph(
+                await execute.init_executor(), instructions=adjustment.INSTRUCTIONS, require_first_tool=False,
+            )
+
+    async def run_turn(self, planner, executor, tool):
+        graph = await self.make_subgraph(planner, executor, tool)
+        return await graph.ainvoke({"messages": [HumanMessage(content="跑步")]})
 
     async def test_planner_repairs_invalid_output(self):
         planner = StubModel([OutputParserException("malformed"), {"action": "answer", "text": " "},
@@ -108,20 +112,15 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
                              Decision(action="answer", text="second answer")])
         executor = StubModel([ToolRequest(name="search_knowledge",
                              arguments={"query": "q", "hypothetical": "h"})])
-        with patch.dict(os.environ, {"MCP_ALLOWED_TOOLS": "search_knowledge", "MCP_SERVERS_JSON": "{}"}):
-            with patch.object(execute, "MultiServerMCPClient", return_value=StubClient(tool)):
-                with (
-                    patch.object(plan, "init_chat_model", return_value=planner),
-                    patch.object(execute, "init_chat_model", return_value=executor),
-                ):
-                    graph = await init_plan_execute(MemorySaver())
-                    config = {"configurable": {"thread_id": "test"}}
-                    first = await graph.ainvoke({"messages": [HumanMessage(content="q")]}, config)
-                    second = await graph.ainvoke({"messages": [HumanMessage(content="q2")]}, config)
+        graph = await self.make_subgraph(planner, executor, tool)
+        first = await graph.ainvoke({"messages": [HumanMessage(content="q")]})
+        # 训练子图不保存会话，第二轮由主图传入完整历史。
+        second = await graph.ainvoke({"messages": [*first["messages"], HumanMessage(content="q2")]})
         self.assertEqual(tool.calls, 1)
         self.assertEqual(first["messages"][-1].content, "first answer")
         self.assertEqual(second["messages"][-1].content, "second answer")
         self.assertEqual(len(second["messages"]), 4)
         self.assertEqual(second["observations"], [])
+
     def test_chunks(self):
         self.assertEqual(child_chunks("abcdefghij", 4, 1), ["abcd", "defg", "ghij"])

@@ -1,12 +1,3 @@
-from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
-from langgraph.graph.state import CompiledStateGraph
-
-from app.core.config import settings
-from app.core.logging import get_logger
-
-logger = get_logger(__name__)
-
 FITNESS_COACH_PROMPT = """
 你是“动起来”的 AI 运动训练助手，帮助普通人安全、循序渐进地安排训练。
 
@@ -18,19 +9,3 @@ FITNESS_COACH_PROMPT = """
 5. 不编造用户身体数据。用中文直接、友好地回答，优先使用清晰的小标题和列表。
 6. 一般健身信息不能代替医生或专业教练的个体化评估。
 """.strip()
-
-
-async def init_fitness_coach() -> CompiledStateGraph:
-    model = init_chat_model(
-        model=settings.llm.chat_model,
-        api_key=settings.llm.api_key,
-        extra_body={"thinking": {"type": "disabled"}},
-    )
-    agent = create_agent(
-        model=model,
-        tools=[],
-        checkpointer=True,
-        system_prompt=FITNESS_COACH_PROMPT,
-    )
-    logger.info("健身训练助手初始化完成")
-    return agent

@@ -4,7 +4,7 @@
 
 ## 环境与启动
 
-项目的 .env 设置 AGENT_MODE=layered，PLANNER_MODEL=deepseek-v4-pro，EXECUTOR_MODEL=deepseek-flash。DEEPSEEK_API_KEY 用于规划与执行。DASHSCOPE_API_KEY 从系统环境或 .env 读取，供 text-embedding-v4 和 qwen3-rerank 使用。也可以分别设置 RAG_EMBEDDING_KEY、RAG_RERANK_KEY。修改 MCP_PORT 后同步修改 MCP_SERVERS_JSON 里的地址。
+项目的 .env 设置 PLANNER_MODEL=deepseek-v4-pro，EXECUTOR_MODEL=deepseek-flash。DEEPSEEK_API_KEY 用于规划与执行。DASHSCOPE_API_KEY 从系统环境或 .env 读取，供 text-embedding-v4 和 qwen3-rerank 使用。也可以分别设置 RAG_EMBEDDING_KEY、RAG_RERANK_KEY。修改 MCP_PORT 后同步修改 MCP_SERVERS_JSON 里的地址。
 
 ```dotenv
 RAG_EMBEDDING_URL=https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings
@@ -34,7 +34,7 @@ MCP_SERVERS_JSON='{"rag":{"url":"http://127.0.0.1:8002/mcp","transport":"streama
 [主图节点](app/agents/nodes/) 和 [训练子图节点](app/agents/training_nodes/) 按节点名各自存放在同名 Python 文件中。
 主图的 `finish` 将回复写入会话，子图的 `finish` 只向调用方返回结果。
 
-默认模式为 `AGENT_MODE=layered`。主图根据本轮问题、历史消息与上轮分支选择一个处理节点。每轮重置检索次数和检索结果，只有主图把历史消息和最终回复写入 PostgreSQL 检查点。切换模式后请重启主服务，`plan_execute` 可运行原来的独立规划图，`legacy` 保留早期路由。
+项目采用分层多智能体架构。主图根据本轮问题、历史消息与上轮分支选择一个处理节点。每轮重置检索次数和检索结果，只有主图把历史消息和最终回复写入 PostgreSQL 检查点。
 
 | 节点 | 处理方式 |
 |---|---|

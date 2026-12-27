@@ -9,7 +9,6 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.agents import conversation, orchestrator
 from app.agents.nodes import knowledge, route
 from app.agents.training_nodes import execute, plan
-from app.core.config import settings
 
 
 class FakeModel:
@@ -34,7 +33,6 @@ class LayeredTests(unittest.IsolatedAsyncioTestCase):
             ])]}
         self.execute = AsyncMock(return_value=tool_output)
         with (
-            patch.object(settings.app, "agent_mode", "layered"),
             patch.object(route, "init_chat_model", return_value=self.router),
             patch.object(knowledge, "init_chat_model", return_value=self.writer),
             patch.object(conversation, "init_chat_model", return_value=self.chat),
